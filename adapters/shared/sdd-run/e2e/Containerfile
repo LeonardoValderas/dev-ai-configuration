@@ -1,0 +1,74 @@
+# DAC browser E2E runner image — reproducible, no network install, no `podman commit`.
+#
+# Every layer comes from this file. The base is pinned by DIGEST, the apt sources are pinned to a
+# snapshot.debian.org TIMESTAMP, and every package to an EXACT version. The build therefore either
+# produces the pinned contents or FAILS CLOSED — it can never silently install a different version.
+#
+# Why snapshot.debian.org and not the live mirror: chromium ships frequent security updates and
+# Debian removes the superseded version from the mirror the moment a new one lands. Pinning an
+# exact version against the live mirror breaks within weeks (observed: 156.0.8078.129-1~deb12u1
+# vanished days after it was installed). A snapshot timestamp resolves the same pins permanently.
+#
+# The trade-off, stated plainly: freezing at a snapshot means NEW CVE FIXES ARE NOT PICKED UP until
+# someone bumps SNAPSHOT and the pinned versions deliberately. That is acceptable here because this
+# browser never reaches the internet — it loads only a locally served copy of the build under test,
+# in a container with no network interfaces. Bumping is a reviewable two-line change, and build.sh
+# records the resulting image digest so the change is visible in the authorized-runner policy.
+#
+# Contents and why:
+#   chromium         the browser under test, with its OWN sandbox active (namespace sandbox; the
+#                    container permits unprivileged user namespaces, so --no-sandbox is NEVER
+#                    needed and must never be added)
+#   chromium-driver  W3C WebDriver endpoint, version-matched to chromium by the same apt pin
+#   python3          runs runner.py (standard library only: http.server, urllib, json)
+#   ca-certificates  present for TLS trust completeness; the runner never leaves loopback
+#
+# Deliberately ABSENT: curl, unzip, a JVM, and any test framework installed from the network.
+# Native mobile targets (Android/iOS, Kotlin Multiplatform) are NOT in scope for this image: they
+# need a device or emulator and a different isolation policy, so they belong to a separate backend.
+FROM docker.io/library/debian:bookworm-slim@sha256:2c7d65beae867ab7d97e2dac88cd42dc17224fe1bc8e763c350bc2ce34962a1f
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+ARG SNAPSHOT=20261214T000000Z
+ARG CHROMIUM_VERSION=156.0.8078.149-1~deb12u1
+ARG PYTHON3_VERSION=3.11.2-1+b1
+ARG CA_CERTIFICATES_VERSION=20250419~deb12u2
+
+RUN set -eu; \
+    printf '%s\n' \
+      'Types: deb' \
+      "URIs: http://snapshot.debian.org/archive/debian/${SNAPSHOT}" \
+      'Suites: bookworm bookworm-updates' \
+      'Components: main' \
+      'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg' \
+      '' \
+      'Types: deb' \
+      "URIs: http://snapshot.debian.org/archive/debian-security/${SNAPSHOT}" \
+      'Suites: bookworm-security' \
+      'Components: main' \
+      'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg' \
+      > /etc/apt/sources.list.d/debian.sources; \
+    # A snapshot's Release file is older than Valid-Until by construction; that is expected here and
+    # does not weaken signature verification, which stays on.
+    echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99dac-snapshot; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+      "ca-certificates=${CA_CERTIFICATES_VERSION}" \
+      "chromium=${CHROMIUM_VERSION}" \
+      "chromium-driver=${CHROMIUM_VERSION}" \
+      "python3=${PYTHON3_VERSION}" \
+      "python3-minimal=${PYTHON3_VERSION}" \
+    ; \
+    rm -rf /var/lib/apt/lists/*; \
+    chromium --version; \
+    chromedriver --version; \
+    python3 -c 'import http.server, urllib.request, json'
+
+COPY runner.py /opt/dac/runner.py
+
+# 65534:65534 (nobody) exists in the base image. The runner needs no privilege: a container run of
+# this image reports CapEff 0 / CapPrm 0 with an active seccomp filter.
+USER 65534:65534
+ENV HOME=/tmp/dac-e2e-home
+ENTRYPOINT ["python3", "/opt/dac/runner.py"]

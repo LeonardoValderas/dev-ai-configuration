@@ -101,6 +101,36 @@ export function assertSafeValidationProfile(runner, ...otherIds) {
   return p;
 }
 
+// ---- isolation backend routing ----------------------------------------------------------------------
+// A task may need a browser that macOS Seatbelt cannot host (Chromium's own sandbox does not nest under it).
+// Such a command is routed to a SECOND injectable backend instead. Routing is by the command's first word,
+// inside the SAME authorized validation_commands list: there is deliberately no separate contract field and
+// no second authorization path, so a browser command is authorized on the trusted terminal exactly like any
+// other and is covered by the same authorization digest.
+export const BROWSER_E2E_COMMAND = 'dac-e2e';
+
+const LIMITS_DEFAULT = 'PREVENTIVE (macOS sandbox-exec): network denied, file writes denied outside the disposable workspace. Reads are NOT restricted.';
+const LIMITS_BROWSER = `PREVENTIVE (browser E2E backend, commands routed by the word "${BROWSER_E2E_COMMAND}"): run in an OCI container with no network interfaces, with the disposable workspace mounted READ-ONLY, a read-only container rootfs, no effective capabilities and an active seccomp filter; reads outside the declared mounts are not possible. The image is accepted only when its content address equals the authorized one. The browser keeps its OWN sandbox.`;
+const LIMITS_DETECTIVE = 'DETECTIVE (both backends): binding/fingerprint checks of the audited worktree, Git metadata, project and evidence. Non-macOS is BLOCKED. No control here proves what a command did not do.';
+// The limits must describe the isolators that ACTUALLY ran, never a blanket claim: a record that ran a
+// browser command must not assert "sandbox-exec only", and one that ran none must not claim container limits.
+export function limitsOf(used) {
+  const u = used instanceof Set ? used : new Set(used ?? []);
+  const parts = [];
+  if (u.has('default') || u.size === 0) parts.push(LIMITS_DEFAULT);
+  if (u.has('browser')) parts.push(LIMITS_BROWSER);
+  parts.push(LIMITS_DETECTIVE);
+  return parts.join(' ');
+}
+
+// Fail closed. A command that needs the browser backend is never silently run under the default isolator,
+// and the default isolator never receives a command it cannot meaningfully execute.
+export function routeBackend(argv, runner, browser) {
+  if (argv[0] !== BROWSER_E2E_COMMAND) return { runner, backend: 'default' };
+  if (!browser) throw new RunError('NO_BROWSER_BACKEND', `command "${BROWSER_E2E_COMMAND}" requires the browser E2E isolation backend, which is not available: validation is BLOCKED (the command is never run under a different isolator)`);
+  return { runner: browser, backend: 'browser' };
+}
+
 const bounded = (text) => { const b = Buffer.from(String(text ?? ''), 'utf8'); return b.length > VALIDATION_MAX_CAPTURE ? { buf: b.subarray(0, VALIDATION_MAX_CAPTURE), truncated: true, total: b.length } : { buf: b, truncated: false, total: b.length }; };
 // Fail closed if the audited tree has the reserved root (any type, any case, empty or not); descendants imply the root.
 function reservedRootPresent(dir) {
@@ -194,8 +224,10 @@ const npmEvidenceSummary = (n) => ({
 
 // checkBinding() -> string[] of drift reasons ([] = still exactly the audited/authorized state). Never throws on drift.
 // npm (optional): { provisioner, probe, terminal|openTerminal, confirmTimeoutMs, random, log } enables npm provisioning/offline install.
-export async function runIndependentValidation({ root, run, contract, audit, runDir, runner, clock, checkBinding, npm }) {
+export async function runIndependentValidation({ root, run, contract, audit, runDir, runner, browser = null, clock, checkBinding, npm }) {
   const profile = runner.describe();
+  const browserProfile = browser ? browser.describe() : null;
+  const backendsUsed = new Set();
   const format = run.object_format ?? 'sha1';
   const reasons = [];
   const authz = readJson(join(runDir, 'authorization.json'));
@@ -297,16 +329,30 @@ export async function runIndependentValidation({ root, run, contract, audit, run
       if (!argv) { reasons.push(`command ${i + 1} cannot be executed without a shell and is refused (not plain argv words): ${JSON.stringify(command.slice(0, 120))}`); ranAll = false; break; }
       const pre = checkBinding();
       if (pre.length) { reasons.push(`state drift before command ${i + 1}: ${pre.join('; ')}`); ranAll = false; break; }
+      let routed = null;
+      try { routed = routeBackend(argv, runner, browser); } catch (e) { reasons.push(`command ${i + 1} (${command}): ${e.message}`); ranAll = false; break; }
+      backendsUsed.add(routed.backend);
       const t0 = clock(); let out = null; let thrown = null;
-      try { out = await runner.run({ argv, command, cwd: workspace }); } catch (e) { thrown = e; }
+      try { out = await routed.runner.run({ argv, command, cwd: workspace }); } catch (e) { thrown = e; }
       const t1 = clock();
-      const entry = { index: i + 1, command, argv, cwd: workspace, started_at: iso(t0), finished_at: iso(t1), exit_code: null, signal: null, error: null, binding_before: 'equal' };
+      const entry = { index: i + 1, command, argv, cwd: workspace, started_at: iso(t0), finished_at: iso(t1), exit_code: null, signal: null, error: null, binding_before: 'equal', runner: { id: routed.runner.id, backend: routed.backend } };
       const valid = out && typeof out === 'object' && typeof out.stdout === 'string' && typeof out.stderr === 'string' && (Number.isInteger(out.status) || typeof out.signal === 'string' || typeof out.error === 'string') && (out.argv === undefined || JSON.stringify(out.argv) === JSON.stringify(argv));
       let o = { stdout: '', stderr: '' };
       if (thrown) { entry.error = `runner failed: ${safeExcerpt(thrown.message, { causalOnly: false, maxLines: 3 })}`; reasons.push(`command ${i + 1} (${command}) could not be run: the validation runner failed`); }
       else if (!valid) { entry.error = 'the validation runner returned missing or inconsistent evidence'; reasons.push(`command ${i + 1} (${command}): missing or inconsistent validation evidence`); }
       else {
         o = out; entry.exit_code = Number.isInteger(out.status) ? out.status : null; entry.signal = out.signal ?? null; entry.error = out.error ?? null;
+        // Evidence a backend reports about ITSELF (which image, which isolation flags, how the workspace was
+        // mounted). Recorded as the backend's claim, never as a substitute for the exit code below.
+        if (out.isolation_verified && typeof out.isolation_verified === 'object') entry.isolation_verified = out.isolation_verified;
+        // Per-journey outcomes, each already bound by the runner to the acceptance criterion it evidences.
+        // Bounded on purpose: the full report stays in the captured stdout, whose sha256 is recorded.
+        if (out.report && Array.isArray(out.report.journeys)) {
+          entry.journeys = out.report.journeys.slice(0, 200).map((j) => ({ id: j.id ?? null, criterion: j.criterion ?? null, result: j.result ?? null, detail: j.detail ? safeExcerpt(String(j.detail), { causalOnly: false, maxLines: 3, maxLineChars: 240, maxBytes: 512 }) : null }));
+          entry.journey_totals = out.report.totals ?? null;
+          entry.journeys_overall = out.report.overall ?? null;
+        }
+        if (out.report_error) entry.report_error = out.report_error;
         if (entry.exit_code !== 0 || entry.signal || entry.error) reasons.push(`command ${i + 1} (${command}) failed: ${entry.error ? 'error' : entry.signal ? `signal ${entry.signal}` : `exit code ${entry.exit_code}`}`);
       }
       for (const stream of ['stdout', 'stderr']) {
@@ -342,12 +388,14 @@ export async function runIndependentValidation({ root, run, contract, audit, run
       bound: { audit_hash: audit.audit_hash, content_hash: audit.content_hash, result_tree: audit.result_tree, diff_sha256: audit.diff_sha256, base_commit: run.base_commit },
       source_worktree: sourceWorktree, validation_cwd: ws.path, workspace: ws, workspace_outputs: finalOutputs, environment: profile.environment ?? null,
       cleanup_policy: 'the disposable workspace is removed only after this record was written; see cleanup.json (retained if removal fails or if recording failed)',
-      runner: { id: runner.id, profile }, authorized_commands: commands, commands_not_run: commands.length - results.length, commands: results,
+      runner: { id: runner.id, profile },
+      backends: { default: { id: runner.id, profile }, browser: browser ? { id: browser.id, profile: browserProfile } : null, used: [...backendsUsed].sort(), routing: `by first command word: "${BROWSER_E2E_COMMAND}" goes to the browser backend, everything else to the default one; a browser command with no browser backend is BLOCKED, never rerouted` },
+      authorized_commands: commands, commands_not_run: commands.length - results.length, commands: results,
       binding_after: overall === 'PASS' ? 'equal' : 'not-verified-equal', overall, reasons, complete: ranAll && results.length === commands.length,
       isolation: profile.isolation ?? null,
       ...(npm ? { npm: { ...npmEvidence(npmState), staged_cache: staged, install, provisioner: npm.provisioner ? { id: npm.provisioner.id, profile: npm.provisioner.describe() } : null,
         enforcement_note: 'Isolation profiles, --ignore-scripts and the private environment are CONFIGURATION. Only the provisioner preflight (record enforcement field) and the binding/hash checks are observed verification; install-script and network behaviour of npm itself are not independently observed.' } } : {}),
-      limits: 'PREVENTIVE (macOS sandbox-exec only): network denied, file writes denied outside the disposable workspace. DETECTIVE: binding/fingerprint checks of the audited worktree, Git metadata, project and evidence. Reads are not restricted; non-macOS is BLOCKED. Neither control proves what a command did not do.',
+      limits: limitsOf(backendsUsed),
     };
     const recordFile = join(dir, 'record.json');
     const recordSha = writeOnce(recordFile, record);
@@ -372,8 +420,8 @@ export async function runIndependentValidation({ root, run, contract, audit, run
       workspace_outputs: finalOutputs ? { note: 'validation byproducts in the disposable copy; NOT product changes', file: finalOutputs.file, sha256: finalOutputs.sha256, counts: finalOutputs.counts, sample: finalOutputs.sample } : null,
       environment: profile.environment ?? null,
       ...(npmState?.applicable ? { npm: { evidence_class: 'npm provisioning + offline install (executed by dac; node_modules/cache are validation infrastructure, NOT product output)', ...npmEvidenceSummary(record.npm) } } : {}),
-      runner: { id: runner.id, profile }, authorized_commands: commands, commands_not_run: record.commands_not_run, reasons, limits: record.limits,
-      commands: results.map(({ index, command, cwd, started_at, finished_at, exit_code, signal, error, stdout, stderr }) => ({ index, command, cwd, started_at, finished_at, exit_code, signal, error, stdout: { bytes_total: stdout.bytes_total, truncated: stdout.truncated, sha256: stdout.sha256, tail: stdout.excerpt }, stderr: { bytes_total: stderr.bytes_total, truncated: stderr.truncated, sha256: stderr.sha256, tail: stderr.excerpt } })),
+      runner: { id: runner.id, profile }, backends: record.backends, authorized_commands: commands, commands_not_run: record.commands_not_run, reasons, limits: record.limits,
+      commands: results.map(({ index, command, cwd, started_at, finished_at, exit_code, signal, error, stdout, stderr, runner: ran, isolation_verified, journeys, journey_totals, journeys_overall, report_error }) => ({ index, command, cwd, started_at, finished_at, exit_code, signal, error, runner: ran ?? null, isolation_verified: isolation_verified ?? null, journeys: journeys ?? null, journey_totals: journey_totals ?? null, journeys_overall: journeys_overall ?? null, report_error: report_error ?? null, stdout: { bytes_total: stdout.bytes_total, truncated: stdout.truncated, sha256: stdout.sha256, tail: stdout.excerpt }, stderr: { bytes_total: stderr.bytes_total, truncated: stderr.truncated, sha256: stderr.sha256, tail: stderr.excerpt } })),
     });
     return { ok: overall === 'PASS', reasons, record, summary, recordFile, recordSha, attempt, cleanup };
   } catch (e) {

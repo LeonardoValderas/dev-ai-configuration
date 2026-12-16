@@ -3,7 +3,7 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync, rmSync, mkdirSync, symlinkSync, linkSync, unlinkSync, renameSync, chmodSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { REPO_ROOT } from '../installer/lib/run.mjs';
 import { verify as bootstrapVerify } from '../installer/bootstrap.mjs';
 import { assertSafeProfile, codexRunner, parseResult } from '../adapters/shared/sdd-run/runners.mjs';
@@ -279,8 +279,16 @@ test('production Codex runner builds an explicit safe profile (no bypass, no MCP
 
 test('no provider probes: sdd-run only runs git and injected runners; no Codex/Cursor/Claude invocation, version/help probe, daemon or auto-publish exists in source; tripwires stayed silent', () => {
   const dir = join(REPO_ROOT, 'adapters/shared/sdd-run');
-  for (const f of readdirSync(dir)) {
-    const src = readFileSync(join(dir, f), 'utf8');
+  // Walk SUBDIRECTORIES too: sdd-run grew backend subdirectories (e2e/), and a flat readdir both crashed on
+  // them and, worse, silently scanned none of their sources. Scoped to .mjs because every assertion below is
+  // a JavaScript pattern; non-JS backend files get their own, meaningful assertions in their backend's test.
+  const sources = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory() ? sources(join(d, e.name)) : e.name.endsWith('.mjs') ? [join(d, e.name)] : []);
+  const found = sources(dir);
+  assert.ok(found.length >= readdirSync(dir).filter((f) => f.endsWith('.mjs')).length, 'the walk must cover at least the top level');
+  for (const full of found) {
+    const f = relative(dir, full);
+    const src = readFileSync(full, 'utf8');
     assert.doesNotMatch(src, /\b(execFileSync|execSync|spawnSync|spawn|exec)\(\s*['"`](codex|cursor|cursor-agent|claude)['"`]/, f);
     assert.doesNotMatch(src, /(codex|cursor|claude)[^\n]{0,30}(--version|--help|\s-V\b|-h\b)/i, f);
     assert.doesNotMatch(src, /['"`]push['"`]|['"`]merge['"`]|['"`]fetch['"`]|['"`]clone['"`]|git[^\n]{0,20}\b(gc|clean|reset|stash|checkout)\b[^\n]*\[/, `${f}: forbidden Git verbs`);

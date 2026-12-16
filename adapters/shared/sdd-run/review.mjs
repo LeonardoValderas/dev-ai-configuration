@@ -11,6 +11,7 @@ import { assertSafeProfile, codexRunner, validateModel, modelSelection, modelLab
 import { stateRoot, taskDir, assertStateOutside, writeOnce, withLock, listRuns, fileSha, evidenceFingerprint } from './store.mjs';
 import { validationRunner, assertSafeValidationProfile, runIndependentValidation } from './validation.mjs';
 import { provisionerRunner, assertSafeProvisionerProfile } from './npm-provision.mjs';
+import { browserRunner } from './e2e/podman-runner.mjs';
 import { collectEvidence } from './evidence.mjs';
 import { resolveProjectId } from './implement.mjs';
 
@@ -55,9 +56,16 @@ export async function reviewTask({ root, taskId, flags = {}, deps = {} }) {
   // dedicated independent-validation runner (injectable): a different identity than the implementer and the reviewer
   const validator = deps.validationRunner ?? validationRunner();
   assertSafeValidationProfile(validator, run.runner.id, runner.id);
+  // Second isolation backend, for validation commands that need a real browser (Chromium's own sandbox does
+  // not nest under macOS Seatbelt). Its own identity, distinct from implementer, reviewer and validator.
+  // Constructing it launches nothing; a task with no browser command never reaches it, and a browser command
+  // with the backend unavailable is BLOCKED rather than rerouted. It runs no model, so it is orchestrator- and
+  // model-agnostic: substituting it is an injection, exactly like the other runners here.
+  const browser = deps.browserRunner ?? browserRunner();
+  assertSafeValidationProfile(browser, run.runner.id, runner.id, validator.id);
   // npm provisioner (only used for npm projects): its own identity, distinct from implementer, reviewer and validator
   const provisioner = deps.npmProvisioner ?? provisionerRunner();
-  assertSafeProvisionerProfile(provisioner, run.runner.id, runner.id, validator.id);
+  assertSafeProvisionerProfile(provisioner, run.runner.id, runner.id, validator.id, browser.id);
   const npm = { provisioner, probe: deps.npmProbe ?? (() => provisioner.probe()), terminal: deps.terminal, openTerminal: deps.openTerminal, confirmTimeoutMs: deps.confirmTimeoutMs, random, log };
 
   return withLock(dir, async () => {
@@ -80,7 +88,7 @@ export async function reviewTask({ root, taskId, flags = {}, deps = {} }) {
 
     // ---- independent validation: exactly the authorized commands, BEFORE the reviewer; any problem blocks the review ----
     log(`dac review: independent validation of ${(contract.validation_commands ?? []).length} authorized command(s) by ${validator.id} (separate from implementer and reviewer)`);
-    const validation = await runIndependentValidation({ root, run, contract, audit, runDir: sel.dir, runner: validator, clock, npm, checkBinding: () => { try { return driftOf(); } catch (e) { return [`binding check failed: ${e.message}`]; } } });
+    const validation = await runIndependentValidation({ root, run, contract, audit, runDir: sel.dir, runner: validator, browser, clock, npm, checkBinding: () => { try { return driftOf(); } catch (e) { return [`binding check failed: ${e.message}`]; } } });
     if (!validation.ok) {
       const record = {
         kind: 'dac-review', schema: 1, review_id: reviewId, run_id: sel.run_id, task_id: taskId, project_id: pid, verdict: 'BLOCKED', reviewer_invoked: false,

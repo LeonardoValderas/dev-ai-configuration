@@ -108,10 +108,22 @@ export function inspectValidationBinding({ recordFile, recordSha256, run, audit,
     const complete = e.exit_code !== undefined && e.cwd && s.stdout !== N && s.stderr !== N;
     return { command: c, state: !complete ? N : exitOk && cwdOk && s.stdout !== M && s.stderr !== M ? V : M, cwd: e.cwd ?? null, cwd_is_tested_workspace: cwdOk, exit_code: e.exit_code ?? null, signal: e.signal ?? null, stdout_sha256: e.stdout?.sha256 ?? null, stderr_sha256: e.stderr?.sha256 ?? null, stdout_hash_rechecked: s.stdout, stderr_hash_rechecked: s.stderr };
   });
+  // Per-journey outcomes a backend bound to an acceptance criterion. Derived ONLY from commands whose own
+  // evidence re-verified above: a journey reported by a command whose hashes or exit status did not check out
+  // is not evidence of anything. Kept OUTSIDE `items` on purpose, so it cannot alter the status computation
+  // below; it adds visibility for the reviewer and never a verdict.
+  const byCriterion = {};
+  items.commands.forEach((c, i) => {
+    if (c.state !== V) return;
+    for (const j of (cmds[i]?.journeys ?? [])) {
+      if (!j?.criterion) continue;
+      (byCriterion[j.criterion] ??= []).push({ command_index: i + 1, runner: cmds[i]?.runner?.id ?? null, backend: cmds[i]?.runner?.backend ?? null, journey: j.id ?? null, result: j.result ?? null, ...(j.detail ? { detail: j.detail } : {}) });
+    }
+  });
   items.completeness = rec.overall === 'PASS' && rec.complete === true && rec.commands_not_run === 0 && rec.binding_after === 'equal' ? item(V) : item(M, 'record is not a complete PASS with an equal binding afterwards');
   const states = [...Object.entries(items).filter(([k]) => k !== 'commands').map(([, v]) => v.state), ...items.commands.map((c) => c.state)];
   const status = states.every((x) => x === V) ? 'verified-bound' : states.includes(M) ? 'mismatch' : 'not-recorded-in-part';
-  return { ...out, status, items, note: status === 'verified-bound' ? 'Every item was re-read from the preserved record and matches. This covers ONLY the authorized commands, run by dac in a copy equal to result_tree.' : 'Do NOT infer a pass from the absence of a blocker; at least one item is not verified.' };
+  return { ...out, status, items, journeys_by_criterion: byCriterion, note: status === 'verified-bound' ? 'Every item was re-read from the preserved record and matches. This covers ONLY the authorized commands, run by dac in a copy equal to result_tree.' : 'Do NOT infer a pass from the absence of a blocker; at least one item is not verified.' };
 }
 
 // ---- the matrix ----
@@ -145,7 +157,11 @@ export function buildEvidenceMatrix({ contract, run, audit, metadata, packageJso
         effectively_verified: { status: 'available', verified: ['changes are inside the authorized paths (audit PASS bound to audit_hash)'], not_verified: ['implementer network use', 'implementer package installs or other commands', 'whether the declared implementer sandbox was enforced'] },
         not_recorded: ['implementer command log', 'implementer network activity', 'enforcement proof for the declared sandbox'],
         rule: 'Where required historical evidence is not recorded the criterion stays UNVERIFIED and the overall validation_result must be BLOCKED; it is never upgraded to PASS and never retroactively changed. dac exposes only what already exists.' }));
-    } else rows.push(row(id, 'the exact audited diff, plus independent validation if the criterion is behavioural', 'diff.patch, audit.json; validation record', rb, valStatus === 'available' ? 'available' : 'recoverable', { validation_binding: vb.status, diff: diffRow(id).status }));
+    } else rows.push(row(id, 'the exact audited diff, plus independent validation if the criterion is behavioural', 'diff.patch, audit.json; validation record', rb, valStatus === 'available' ? 'available' : 'recoverable', {
+      ...(vb.journeys_by_criterion?.[id]?.length ? { browser_journeys: vb.journeys_by_criterion[id],
+        browser_journeys_rule: 'Per-journey outcomes recorded by an isolation backend and re-read from the preserved record. They are EVIDENCE PLACED BEFORE THE REVIEWER, never an automatic upgrade: the criterion stays UNVERIFIED unless the reviewer finds the recorded journeys actually establish it.',
+        browser_journeys_not_evidenced: ['physical devices', 'real assistive technology', 'real browser zoom', 'physical keyboards', 'HTTPS publication', 'hosting logs', 'legal review', 'rollback rehearsal', 'maintenance'] } : {}),
+      validation_binding: vb.status, diff: diffRow(id).status }));
   }
   return rows;
 }
