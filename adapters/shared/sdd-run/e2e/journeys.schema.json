@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "dac-browser-e2e-journeys/1",
+  "title": "DAC browser E2E journeys spec",
+  "description": "The file passed to `dac-e2e --spec`. It declares the user journeys a real browser must perform and binds each one to the acceptance criterion it is evidence for. runner.py reads THIS file from inside the image and enforces it, so the schema and the enforcement cannot drift apart.",
+  "type": "object",
+  "required": [
+    "schema",
+    "display_css",
+    "journeys"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": 1,
+      "description": "Spec format version. Only 1 exists."
+    },
+    "display_css": {
+      "type": "string",
+      "minLength": 1,
+      "description": "CSS selector of the element whose text is the calculator display, e.g. \"output.calculator-display\". `expect_display` reads this element."
+    },
+    "journeys": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Each journey starts on a FRESHLY LOADED page with nothing focused. Put a step sequence that a person could perform.",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "criterion",
+          "title",
+          "steps"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Unique within the file, e.g. \"j-01\"."
+          },
+          "criterion": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The acceptance criterion id this journey is evidence for, exactly as the task declares it, e.g. \"ac-user-01\". This is what binds the result to the criterion; a journey bound to nothing evidences nothing."
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "description": "What the journey demonstrates, in one line."
+          },
+          "steps": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": [
+                "op"
+              ],
+              "properties": {
+                "op": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "x-op-params": {
+    "navigate": {},
+    "tap": {
+      "name": "string"
+    },
+    "keys": {
+      "value": "string"
+    },
+    "resize": {
+      "width": "integer",
+      "height": "integer"
+    },
+    "expect_display": {
+      "value": "string"
+    },
+    "expect_no_hscroll": {},
+    "expect_buttons": {
+      "count": "integer"
+    },
+    "expect_focused": {
+      "name": "string"
+    }
+  },
+  "x-op-docs": {
+    "navigate": "Reload the page under test. Journeys already start loaded, so this is only needed to reset mid-journey.",
+    "tap": "Click the button whose ACCESSIBLE NAME equals `name` exactly (its aria-label, else its text). Not a CSS selector.",
+    "keys": "Send keystrokes to the page. For non-printable keys use the WebDriver code: Backspace \\uE003, Escape \\uE00C, Enter \\uE007, F9 \\uE039.",
+    "resize": "Set the viewport to width x height.",
+    "expect_display": "Assert the display element's trimmed text equals `value` exactly. Error text counts as display text.",
+    "expect_no_hscroll": "Assert the document does not overflow horizontally at the current viewport.",
+    "expect_buttons": "Assert the page has exactly `count` button elements.",
+    "expect_focused": "Assert the element that currently has focus is the control whose ACCESSIBLE NAME equals `name`. Use it after a `keys` step that sends Tab (\\uE004) to pin the focus ORDER, not just that focus moved: a journey that only counts buttons and activates a few cannot detect a focus-order regression among the rest."
+  },
+  "x-notes": [
+    "A step whose `op` is not listed in x-op-params is refused; the spec is never partially executed.",
+    "Clicking a button leaves it FOCUSED, and a focused button keeps native Enter activation. To compare a button path with a keyboard path, write two journeys instead of one.",
+    "A headless browser evidences none of: physical devices, real assistive technology, real browser zoom, physical keyboards, HTTPS publication, hosting logs, legal review, rollback rehearsal, maintenance.",
+    "Focus order is only evidenced where `expect_focused` asserts it at each step; counting controls or activating some of them does not evidence the order of the others."
+  ]
+}
