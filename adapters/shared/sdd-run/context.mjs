@@ -9,6 +9,7 @@ import { within, norm } from '../../../installer/lib/sdd.mjs';
 import { verify as writerVerify } from '../sdd-writer/writer.mjs';
 import { artifactPath, readDestination, VALIDATORS, ID_RE, digestOf, canonicalize } from '../sdd-writer/artifacts.mjs';
 import { renderEvidence } from './evidence.mjs';
+import { BROWSER_E2E_COMMAND } from './validation.mjs';
 import { RunError, sha256, fold, DAC_DIRS, DAC_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, MAX_CHANGED_FILES } from './git.mjs';
 
 export { digestOf };
@@ -124,6 +125,37 @@ export function buildContract(ctx) {
   return contract;
 }
 
+// A validation command that consumes a spec file is useless unless the implementer is told what that file
+// must contain. Without this the implementer can only guess the format, and a reasonable guess still fails
+// the command: observed on calculadora-md3 t-06, where an invented schema produced 53 contract violations.
+// The schema travels in the prompt, so it lands inside prompt_sha256 and is therefore part of the
+// authorization the human approved on the trusted terminal — not side-channel guidance.
+function browserE2eSpecSection(contract) {
+  const commands = contract.validation_commands ?? [];
+  const command = commands.find((c) => String(c).trim().split(/\s+/)[0] === BROWSER_E2E_COMMAND);
+  if (!command) return []; // tasks without such a command get a byte-identical prompt to before
+  const words = String(command).trim().split(/\s+/);
+  const at = words.indexOf('--spec');
+  const specPath = at >= 0 ? words[at + 1] : null;
+  const schema = readFileSync(new URL('./e2e/journeys.schema.json', import.meta.url), 'utf8');
+  return [
+    '',
+    `## Browser E2E journeys spec — REQUIRED by the authorized validation command \`${command}\``,
+    '',
+    specPath
+      ? `That command reads \`${specPath}\`. You MUST create that file, and it must be listed in this contract's allowed paths.`
+      : 'That command reads a spec file you must create inside this contract\'s allowed paths.',
+    'It must conform EXACTLY to the published contract below. The command enforces this same schema from inside',
+    'its own image and refuses anything else, reporting every problem with its location; it never runs a spec in part.',
+    '',
+    'Bind every journey to one acceptance criterion id of THIS task, in its `criterion` field. A journey bound to',
+    'nothing evidences nothing. Cover each behavioural criterion the task declares; a criterion with no journey stays',
+    'unverified. Use `x-op-params` for the steps available and `x-op-docs` for what each one does.',
+    '',
+    '```json', schema.trim(), '```',
+  ];
+}
+
 export function buildPrompt(ctx, contract) {
   const L = [
     `# DAC implementation run: task ${ctx.task.id}`,
@@ -134,6 +166,7 @@ export function buildPrompt(ctx, contract) {
     '',
     '## Task contract (authoritative)',
     '```json', JSON.stringify(canonicalize(contract), null, 2), '```',
+    ...browserE2eSpecSection(contract),
     '',
     '## Owner role instructions',
     ctx.ownerMd.trim(),

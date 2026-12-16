@@ -151,3 +151,38 @@ test('journeys from a command whose own evidence did not verify are not exposed 
   assert.equal(rec.commands[0].journeys[0].result, 'FAIL');
   assert.match(rec.commands[0].journeys[0].detail, /display reads 4/);
 });
+
+// A validation command that consumes a spec file is useless unless the implementer is told what the file
+// must contain. The schema must travel in the PROMPT, so it is covered by prompt_sha256 and therefore by
+// the authorization the human approved, rather than reaching the implementer through a side channel.
+async function promptFor(validation_commands) {
+  const root = makeProject({ persistDocs: false });
+  persist(root, { project: projectDoc({ tasks: [task({ validation_commands })] }) });
+  const runner = implRunner(SCAFFOLD, ok());
+  const r = await impl(root, { runner });
+  assert.equal(r.code, 0, r.out);
+  return runner.calls[0].prompt;
+}
+
+test('a task with a browser command is told the published spec contract, in the prompt', async () => {
+  const prompt = await promptFor([E2E]);
+  assert.match(prompt, /Browser E2E journeys spec — REQUIRED/);
+  // The exact file it must create, taken from the authorized command itself.
+  assert.match(prompt, /reads `tests\/e2e\/journeys\.json`/);
+  assert.match(prompt, /You MUST create that file/);
+  // The contract itself, not a summary of it.
+  assert.match(prompt, /"\$id": "dac-browser-e2e-journeys\/1"/);
+  for (const key of ['schema', 'display_css', 'journeys', 'criterion']) assert.ok(prompt.includes(key), `prompt must carry ${key}`);
+  assert.match(prompt, /"x-op-params"/);
+  assert.match(prompt, /expect_no_hscroll/);
+  // The rule that makes the evidence usable at all.
+  assert.match(prompt, /A journey bound to\n?nothing evidences nothing/);
+  assert.match(prompt, /a criterion with no journey stays/);
+});
+
+test('a task without a browser command gets no such section', async () => {
+  const prompt = await promptFor(['npm test']);
+  assert.doesNotMatch(prompt, /Browser E2E journeys spec/);
+  assert.doesNotMatch(prompt, /dac-browser-e2e-journeys/);
+  assert.doesNotMatch(prompt, /x-op-params/);
+});

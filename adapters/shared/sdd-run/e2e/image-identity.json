@@ -1,7 +1,7 @@
 {
-  "built_at_utc": "2026-12-15T01:38:42Z",
-  "digest": "sha256:7f9d8159576a84f49e696a8adf83d9de6e127434b7dbb7f3669772b59959c454",
-  "image_id": "ecc82b96b304137f74799a825f04f3674c6b94d444e6c264efd651d22882b1c3",
+  "built_at_utc": "2026-12-16T12:04:12Z",
+  "digest": "sha256:b591a447aa92865550354869a125b9cd745f2f929070928fcb3cd13ab0689a8b",
+  "image_id": "26943e7bac222caa282caadf8159f88b207cd9d1cf92676a0bf172637a731d42",
   "kind": "dac-e2e-image-identity",
   "note": "Register image_id as the authorized runner image. The build is the only networked step; validation runs offline against this identity.",
   "platform": "arm64/linux",
@@ -11,10 +11,11 @@
     "Python 3.11.2"
   ],
   "schema": 1,
-  "size_bytes": 873510707,
+  "size_bytes": 873522561,
   "sources": {
-    "Containerfile_sha256": "5bbfc20d25b39339de7eac3c41f11d841955336388e62a0984634bbc4bd7c1f6",
-    "runner.py_sha256": "605c1dd2c86cc3121df8651864de4fbf87a3368e832e3cd7dadc79900f880f9c"
+    "Containerfile_sha256": "5bf004cd5b9273f7aee2d7eae29e8e37f61608073924795e600440ddff586915",
+    "journeys.schema.json_sha256": "e28b20d9664f5f8d0a6849abeea92c98f3d969a434b64df6d140dd137e46c048",
+    "runner.py_sha256": "f0ce7f78c28077751fb789de2e929c59d435c63f51f1cd57c8ad3f2d48589b59"
   },
   "tag": "localhost/dac-e2e-runner:pinned"
 }

@@ -65,6 +65,9 @@ RUN set -eu; \
     chromedriver --version; \
     python3 -c 'import http.server, urllib.request, json'
 
+# The PUBLISHED spec contract travels in the image and runner.py enforces it from this copy, so the
+# contract shown to an implementer and the rules actually applied are the same file.
+COPY journeys.schema.json /opt/dac/journeys.schema.json
 COPY runner.py /opt/dac/runner.py
 
 # 65534:65534 (nobody) exists in the base image. The runner needs no privilege: a container run of

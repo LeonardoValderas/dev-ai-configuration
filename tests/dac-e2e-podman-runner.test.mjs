@@ -149,3 +149,38 @@ test('the image definition stays reproducible and installs nothing from the netw
   assert.doesNotMatch('chromium namespace sandbox (no --no-sandbox)', PASSES_FLAG);
   assert.match(runner, /--headless=new/, 'the runner drives a real headless browser');
 });
+
+test('the published spec contract ships in the image and cannot drift from what the runner executes', () => {
+  const dir = new URL('../adapters/shared/sdd-run/e2e/', import.meta.url);
+  const containerfile = readFileSync(new URL('Containerfile', dir), 'utf8');
+  const runner = readFileSync(new URL('runner.py', dir), 'utf8');
+  const schema = JSON.parse(readFileSync(new URL('journeys.schema.json', dir), 'utf8'));
+
+  // Without this COPY the image has no contract to enforce and the runner refuses to run at all.
+  assert.match(containerfile, /^COPY journeys\.schema\.json \/opt\/dac\/journeys\.schema\.json$/m);
+  assert.match(runner, /SCHEMA_PATH = '\/opt\/dac\/journeys\.schema\.json'/);
+
+  assert.deepEqual(schema.required, ['schema', 'display_css', 'journeys']);
+  assert.equal(schema.properties.schema.const, 1);
+  assert.equal(schema.properties.journeys.items.required.includes('criterion'), true,
+    'a journey must name the criterion it evidences, or the result binds to nothing');
+
+  // validate_spec reads the op set from the schema, but step() dispatches on hardcoded names. An op declared
+  // and not implemented would pass validation and then abort mid-journey, so the two sets must match exactly.
+  const declared = Object.keys(schema['x-op-params']).sort();
+  const dispatched = [...runner.matchAll(/op == '([a-z_]+)'/g)].map((m) => m[1]).sort();
+  assert.deepEqual(dispatched, declared, 'schema ops and runner.step() ops must be the same set');
+  // Every op must also be documented, since this file is what the implementer is shown.
+  assert.deepEqual(Object.keys(schema['x-op-docs']).sort(), declared);
+});
+
+test('a refusal is reported in the same structured shape as a run, never as a bare usage error', () => {
+  const runner = readFileSync(new URL('../adapters/shared/sdd-run/e2e/runner.py', import.meta.url), 'utf8');
+  // The gate recorded "stdout is not parseable JSON" when the runner exited with a plain usage message, which
+  // left the reviewer nothing to read. Every exit path now goes through report().
+  assert.doesNotMatch(runner, /raise SystemExit/);
+  assert.match(runner, /def report\(out, code=1, message=None, problems=None\)/);
+  // Starting the server and driver must be inside the try, or a missing chromedriver escapes as a traceback.
+  const main = runner.slice(runner.indexOf('def main('));
+  assert.ok(main.indexOf('try:') < main.indexOf('subprocess.Popen'), 'the driver launch must be inside the try');
+});
