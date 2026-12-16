@@ -71,6 +71,14 @@ class Driver:
         self._rq('POST', f'/session/{self.sid}/actions',
                  {'actions': [{'type': 'key', 'id': 'kb', 'actions': seq}]})
 
+    def focused(self):
+        # document.activeElement is <body> when nothing is focused; returning its textContent there would dump
+        # the whole page, so that case reports a null name instead.
+        return self.js("const a=document.activeElement;"
+                       "if(!a||a===document.body||a===document.documentElement)"
+                       " return {tag: a ? a.tagName : null, name: null};"
+                       "return {tag:a.tagName,name:(a.getAttribute('aria-label')||a.textContent||'').trim()};")
+
     def resize(self, w, h):
         self._rq('POST', f'/session/{self.sid}/window/rect', {'width': w, 'height': h, 'x': 0, 'y': 0})
 
@@ -88,6 +96,10 @@ def step(drv, st, display_css, base):
     elif op == 'expect_no_hscroll':
         if not drv.js('return document.documentElement.scrollWidth<=window.innerWidth;'):
             raise AssertionError('content overflows horizontally at this viewport')
+    elif op == 'expect_focused':
+        f = drv.focused() or {}
+        if f.get('name') != st['name']:
+            raise AssertionError(f'focus is on {f.get("tag")} named {f.get("name")!r}, expected {st["name"]!r}')
     elif op == 'expect_buttons':
         n = drv.js('return document.querySelectorAll("button").length;')
         if n != st['count']: raise AssertionError(f'{n} buttons present, expected {st["count"]}')

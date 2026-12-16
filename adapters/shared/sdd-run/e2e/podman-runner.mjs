@@ -31,7 +31,7 @@ import { RunError, sha256 } from '../git.mjs';
 // The identity the gate verifies. Content-addressed, produced by e2e/build.sh from e2e/Containerfile, which
 // pins the base by digest, the apt sources to a snapshot.debian.org timestamp and every package to an exact
 // version. Refreshing the image is therefore a deliberate, reviewable change to THIS constant.
-export const AUTHORIZED_IMAGE_ID = '26943e7bac222caa282caadf8159f88b207cd9d1cf92676a0bf172637a731d42';
+export const AUTHORIZED_IMAGE_ID = '51bc858ee141bb570b3872d7f359246cffc7be2135012482ce57dfae5cd65e05';
 export const AUTHORIZED_IMAGE_REF = 'localhost/dac-e2e-runner:pinned';
 
 // The only command word this backend accepts, and the only flags it accepts after it. argv is NEVER passed
