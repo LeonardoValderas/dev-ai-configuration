@@ -6,6 +6,10 @@
 # the authorized policy already names. Run this by hand, review the recorded digest, then register
 # that digest as the authorized runner image.
 #
+# A rebuild does NOT reproduce a previous identity, so this script cannot recreate an image that was
+# authorized earlier: it makes a NEW one that must be reviewed and registered. For other machines, run
+# publish.sh after this and have them pull repo@digest instead of rebuilding.
+#
 # Usage: build.sh [tag]        (default tag: localhost/dac-e2e-runner:pinned)
 set -euo pipefail
 
@@ -45,8 +49,11 @@ doc = {
               'runner.py_sha256': hashlib.sha256(rn).hexdigest(),
               'journeys.schema.json_sha256': hashlib.sha256(sc).hexdigest()},
   'reported_versions': [l for l in vers.splitlines() if l.strip()],
-  'note': ('Register image_id as the authorized runner image. The build is the only networked '
-           'step; validation runs offline against this identity.'),
+  'note': ('Register `digest` as the authorized runner image, not `image_id` alone: an image id names '
+           'ONE BUILD and a rebuild does not reproduce it (measured: a --no-cache rebuild of this same '
+           'Containerfile produced a different id and different layer diff_ids). To let other machines '
+           'run the gate, publish this image with publish.sh and have them pull repo@digest. The build '
+           'and the push are the only networked steps; validation runs offline against this identity.'),
 }
 open(out, 'w').write(json.dumps(doc, indent=2, sort_keys=True) + '\n')
 print(json.dumps({k: doc[k] for k in ('tag','image_id','platform','size_bytes')}, indent=2))

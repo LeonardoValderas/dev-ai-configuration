@@ -5,18 +5,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { browserRunner, parseE2eArgv, ISOLATION_FLAGS, AUTHORIZED_IMAGE_ID, AUTHORIZED_IMAGE_REF } from '../adapters/shared/sdd-run/e2e/podman-runner.mjs';
+import { browserRunner, parseE2eArgv, ISOLATION_FLAGS, AUTHORIZED_IMAGE_ID, AUTHORIZED_IMAGE_REF, AUTHORIZED_IMAGE_DIGEST, AUTHORIZED_IMAGE_REPO } from '../adapters/shared/sdd-run/e2e/podman-runner.mjs';
 import { assertSafeValidationProfile } from '../adapters/shared/sdd-run/validation.mjs';
 
 const OK_ARGV = ['dac-e2e', '--app', 'dist', '--spec', 'tests/e2e/journeys.json'];
 const REPORT = { overall: 'PASS', totals: { declared: 1, journeys: 1, passed: 1, failed: 0 }, journeys: [] };
 
-// Answers `image inspect` with the authorized id and `run` with a passing report, recording every argv.
-function fakeSpawn({ id = AUTHORIZED_IMAGE_ID, runStatus = 0, stdout = JSON.stringify(REPORT), inspectStatus = 0 } = {}) {
+// Answers `image inspect` with the authorized identity and `run` with a passing report, recording every
+// argv. inspect reports BOTH the config digest (the image id) and the manifest digest, which is what the
+// gate authorizes.
+function fakeSpawn({ id = AUTHORIZED_IMAGE_ID, digest = AUTHORIZED_IMAGE_DIGEST, runStatus = 0, stdout = JSON.stringify(REPORT), inspectStatus = 0, inspectStderr = '' } = {}) {
   const calls = [];
   const spawn = (bin, argv) => {
     calls.push({ bin, argv });
-    if (argv[0] === 'image') return { status: inspectStatus, stdout: `sha256:${id}\n`, stderr: '' };
+    if (argv[0] === 'image') return { status: inspectStatus, stdout: `sha256:${id} ${digest}\n`, stderr: inspectStderr };
     return { status: runStatus, stdout, stderr: '' };
   };
   spawn.calls = calls;
@@ -64,7 +66,7 @@ test('an image that is not the authorized one is refused', () => {
 
 test('a missing image is refused rather than built or substituted', () => {
   assert.throws(() => mk({ fake: { inspectStatus: 1 } }).run({ argv: OK_ARGV, cwd: process.cwd() }),
-    /is not present/);
+    /is not in this machine's podman store/);
 });
 
 test('a missing podman or an unsupported platform BLOCKS, it does not direct-spawn', () => {
@@ -94,6 +96,72 @@ test('the podman argv it builds carries the isolation flags and no escape hatch'
   assert.ok(run.argv.includes('/workspace/tests/e2e/journeys.json'));
   assert.deepEqual(out.isolation_verified.workspace_mount, 'ro');
   assert.equal(out.isolation_verified.image_id, AUTHORIZED_IMAGE_ID);
+  assert.equal(out.isolation_verified.image_manifest_digest, AUTHORIZED_IMAGE_DIGEST);
+});
+
+// --- the authorized identity is a published artifact, not a local build -------------------------------
+
+test('podman is addressed by digest, never by a mutable tag', () => {
+  const spawn = fakeSpawn();
+  browserRunner({ spawn, podmanAvailable: () => true, platform: 'darwin' }).run({ argv: OK_ARGV, cwd: process.cwd() });
+  for (const call of spawn.calls) {
+    const ref = call.argv.find((a) => typeof a === 'string' && a.includes('dac-e2e-runner'));
+    assert.ok(ref, `no image reference in: ${call.argv.join(' ')}`);
+    assert.ok(ref.includes(`@${AUTHORIZED_IMAGE_DIGEST}`), `reference is not digest-pinned: ${ref}`);
+    assert.doesNotMatch(ref, /:pinned|:latest/, `reference uses a mutable tag: ${ref}`);
+  }
+  assert.equal(AUTHORIZED_IMAGE_REF, `${AUTHORIZED_IMAGE_REPO}@${AUTHORIZED_IMAGE_DIGEST}`);
+});
+
+test('an image whose manifest digest is not the authorized one is refused, and nothing runs', () => {
+  const spawn = fakeSpawn({ digest: 'sha256:' + 'b'.repeat(64) });
+  const r = browserRunner({ spawn, podmanAvailable: () => true, platform: 'darwin' });
+  assert.throws(() => r.run({ argv: OK_ARGV, cwd: process.cwd() }), (e) => {
+    assert.equal(e.code, 'E2E_IMAGE');
+    assert.match(e.message, /manifest digest mismatch/);
+    return true;
+  });
+  assert.equal(spawn.calls.filter((c) => c.argv[0] === 'run').length, 0, 'the container must never start');
+});
+
+test('an absent image says how to provision it and that rebuilding will not recreate it', () => {
+  const spawn = fakeSpawn({ inspectStatus: 1, inspectStderr: 'no such image' });
+  const r = browserRunner({ spawn, podmanAvailable: () => true, platform: 'darwin' });
+  assert.throws(() => r.run({ argv: OK_ARGV, cwd: process.cwd() }), (e) => {
+    assert.equal(e.code, 'E2E_IMAGE');
+    assert.match(e.message, /BLOCKED/);
+    assert.match(e.message, /podman pull/);
+    assert.match(e.message, /Rebuilding does NOT recreate this identity/);
+    return true;
+  });
+  assert.equal(spawn.calls.filter((c) => c.argv[0] === 'run').length, 0);
+});
+
+test('publish.sh pushes the manifest unchanged and refuses a digest it cannot confirm', () => {
+  const src = readFileSync(new URL('../adapters/shared/sdd-run/e2e/publish.sh', import.meta.url), 'utf8');
+  const code = src.replace(/^\s*#[^\n]*$/gm, '');
+  // Letting podman convert the manifest to docker v2s2 would change its bytes and therefore the digest,
+  // quietly invalidating the identity the gate authorizes.
+  assert.match(code, /podman push --format oci/, 'the push must not let the manifest be converted');
+  // A registry that returns a different digest must stop the operator, not be reconciled silently.
+  assert.match(code, /REFUSING: the registry returned a different manifest digest/);
+  assert.match(code, /Do NOT register either digest/);
+  // It prints the constants for review; it must never edit the authorized source itself. Naming the file
+  // in a message is fine and intended - writing to it is not.
+  assert.doesNotMatch(code, /sed -i|tee\s|>\s*\S*podman-runner\.mjs/, 'publish.sh must not write the authorized constants');
+  assert.match(code, /Register these in e2e\/podman-runner\.mjs/, 'it must tell the operator what to register');
+  assert.doesNotMatch(code, /^\s*podman login/m, 'publish.sh must not authenticate on the operator\'s behalf');
+  // localhost cannot serve other machines, which is the entire point of publishing.
+  assert.match(code, /localhost is not a registry/);
+  // A repository with capitals is refused BEFORE the push, not by the registry after a login.
+  assert.match(code, /must be lowercase/);
+});
+
+test('the recorded provenance does not claim the build is reproducible', () => {
+  const iso = mk().describe().isolation;
+  assert.equal(iso.image_manifest_digest, AUTHORIZED_IMAGE_DIGEST);
+  assert.match(iso.image_provenance, /does NOT reproduce it/);
+  assert.match(iso.image_provenance, /authorizes the artifact rather than the build/);
 });
 
 test('the parsed report never overrides the exit status', () => {
