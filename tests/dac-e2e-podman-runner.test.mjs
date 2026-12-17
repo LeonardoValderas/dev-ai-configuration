@@ -137,23 +137,32 @@ test('an absent image says how to provision it and that rebuilding will not recr
   assert.equal(spawn.calls.filter((c) => c.argv[0] === 'run').length, 0);
 });
 
-test('publish.sh pushes the manifest unchanged and refuses a digest it cannot confirm', () => {
+test('publish.sh authorizes what the registry stored, and never an identity it could not pull back', () => {
   const src = readFileSync(new URL('../adapters/shared/sdd-run/e2e/publish.sh', import.meta.url), 'utf8');
   const code = src.replace(/^\s*#[^\n]*$/gm, '');
-  // Letting podman convert the manifest to docker v2s2 would change its bytes and therefore the digest,
-  // quietly invalidating the identity the gate authorizes.
+  // The manifest is pushed in the format it was built in rather than converted on the way out.
   assert.match(code, /podman push --format oci/, 'the push must not let the manifest be converted');
-  // A registry that returns a different digest must stop the operator, not be reconciled silently.
-  assert.match(code, /REFUSING: the registry returned a different manifest digest/);
-  assert.match(code, /Do NOT register either digest/);
-  // It prints the constants for review; it must never edit the authorized source itself. Naming the file
-  // in a message is fine and intended - writing to it is not.
+  // The authorized digest comes from the push itself, not from inspecting the local image and hoping it
+  // matches: a local build's manifest names uncompressed diff_ids, the published one names gzip blobs.
+  assert.match(code, /--digestfile/, 'the published digest must come from the push');
+  assert.match(code, /PUBLISHED_DIGEST=\$\(tr -d/, 'the published digest must be read back from that file');
+  assert.doesNotMatch(code, /hashlib|sha256sum/, 'the digest must never be computed here');
+  // Verification is podman pulling that exact digest, and the published artifact must be the one built
+  // here, which the preserved config digest proves.
+  assert.match(code, /podman pull --quiet "\$REPO@\$PUBLISHED_DIGEST"/);
+  assert.match(code, /PULLED_ID.*!=.*LOCAL_ID|\$PULLED_ID" != "\$LOCAL_ID/);
+  assert.match(code, /REFUSING: the published image is not the one built here/);
+  // A missing manifest and a refused credential are different problems with different fixes.
+  assert.match(code, /manifest unknown/);
+  assert.match(code, /read:packages/);
+  assert.match(code, /write:packages/);
+  // It prints the constants for review; naming the file in a message is intended, writing to it is not.
   assert.doesNotMatch(code, /sed -i|tee\s|>\s*\S*podman-runner\.mjs/, 'publish.sh must not write the authorized constants');
-  assert.match(code, /Register these in e2e\/podman-runner\.mjs/, 'it must tell the operator what to register');
-  assert.doesNotMatch(code, /^\s*podman login/m, 'publish.sh must not authenticate on the operator\'s behalf');
-  // localhost cannot serve other machines, which is the entire point of publishing.
+  assert.match(code, /Register these in e2e\/podman-runner\.mjs/);
+  assert.doesNotMatch(code, /^\s*podman login/m, "publish.sh must not authenticate on the operator's behalf");
+  // Targets that cannot serve other machines, or that the registry would reject after a login, are
+  // refused before anything is pushed.
   assert.match(code, /localhost is not a registry/);
-  // A repository with capitals is refused BEFORE the push, not by the registry after a login.
   assert.match(code, /must be lowercase/);
 });
 

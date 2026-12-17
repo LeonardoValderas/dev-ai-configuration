@@ -46,10 +46,19 @@ import { RunError, sha256 } from '../git.mjs';
 // digest of the config blob named by the manifest, so one manifest digest implies one id. Checking both
 // only proves podman resolved the reference to the artifact we asked for.
 //
-// Refreshing the image is a deliberate, reviewable change to THESE constants, and to publish it the image
-// must be pushed with e2e/publish.sh, which refuses a push that changes the digest.
-export const AUTHORIZED_IMAGE_REPO = 'localhost/dac-e2e-runner';
-export const AUTHORIZED_IMAGE_DIGEST = 'sha256:be2caf1640cad2c9762a82a2382ea227e1e952f687a7b2f58733123b4700db33';
+// The digest below is the one the REGISTRY stored, as the push itself reported it - NOT what
+// `podman image inspect` reports for a locally built image. Those two differ, and it is not a bug: a local
+// build's manifest references uncompressed layer diff_ids, while the push stores gzip-compressed blobs, so
+// the published manifest is different bytes with a different digest (measured: the local
+// sha256:be2caf1640ca was never served, the registry answered `manifest unknown`). So e2e/publish.sh
+// authorizes what the registry reports, then pulls it back and checks that its CONFIG digest equals the
+// locally built one - the config digest is what the push preserves, and it is what proves the published
+// artifact is the image built here.
+//
+// Refreshing the image is a deliberate, reviewable change to THESE constants, and it must go through
+// e2e/publish.sh, which refuses to suggest an identity it could not pull back and match.
+export const AUTHORIZED_IMAGE_REPO = 'ghcr.io/leonardovalderas/dac-e2e-runner';
+export const AUTHORIZED_IMAGE_DIGEST = 'sha256:aa9000b02734a1459dca21100a8dc87317e3bdc3fc41a8fccfcb27bc50c684c5';
 export const AUTHORIZED_IMAGE_ID = '51bc858ee141bb570b3872d7f359246cffc7be2135012482ce57dfae5cd65e05';
 export const AUTHORIZED_IMAGE_REF = `${AUTHORIZED_IMAGE_REPO}@${AUTHORIZED_IMAGE_DIGEST}`;
 
