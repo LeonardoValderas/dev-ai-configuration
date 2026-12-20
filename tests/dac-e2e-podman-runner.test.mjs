@@ -166,6 +166,26 @@ test('publish.sh authorizes what the registry stored, and never an identity it c
   assert.match(code, /must be lowercase/);
 });
 
+test('neither enablement doc can drift from the authorized identity', () => {
+  // These docs tell an operator on another machine exactly what to pull. If the authorized identity is
+  // refreshed and a doc is not, it sends them to an image the gate will refuse - so each doc's copy of the
+  // identity is asserted here rather than trusted to a reviewer's eye. The prose of the two translations
+  // may legitimately diverge; the identity they state may not.
+  for (const name of ['e2e-enablement.md', 'e2e-enablement.es.md']) {
+    const doc = readFileSync(new URL(`../docs/${name}`, import.meta.url), 'utf8');
+    assert.ok(doc.includes(AUTHORIZED_IMAGE_DIGEST), `${name} must name the authorized manifest digest`);
+    assert.ok(doc.includes(AUTHORIZED_IMAGE_ID), `${name} must name the authorized image id`);
+    assert.ok(doc.includes(AUTHORIZED_IMAGE_REPO), `${name} must name the authorized repository`);
+    // And it must not carry a stale digest alongside the current one.
+    const digests = new Set(doc.match(/sha256:[0-9a-f]{64}/g) ?? []);
+    digests.delete(AUTHORIZED_IMAGE_DIGEST);
+    assert.deepEqual([...digests], [], `${name} names a sha256 digest that is not the authorized one`);
+    // Each must point at the other, so a reader lands on a translation that exists.
+    const other = name.endsWith('.es.md') ? 'e2e-enablement.md' : 'e2e-enablement.es.md';
+    assert.ok(doc.includes(`(${other})`), `${name} must link to ${other}`);
+  }
+});
+
 test('the recorded provenance does not claim the build is reproducible', () => {
   const iso = mk().describe().isolation;
   assert.equal(iso.image_manifest_digest, AUTHORIZED_IMAGE_DIGEST);
