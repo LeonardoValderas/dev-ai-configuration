@@ -105,13 +105,15 @@ which podman
 Esperado: la máquina en `Running: true`, arquitectura `arm64`, y `which podman` devolviendo
 `/opt/homebrew/bin/podman`.
 
-### Diferencia conocida y no verificada
+### La versión de Podman
 
-Lo verificado en la segunda Mac fue con **podman 5.2.0** y una VM `applehv` de 2 CPUs / 3072 MiB / 10 GiB.
-Homebrew va a instalar la versión actual, que probablemente sea más nueva. El gate no verifica la versión
-de Podman — verifica la identidad de la imagen — así que una versión más nueva debería funcionar, pero no
-está probado. Si algo falla después de este paso, la versión de Podman es el primer sospechoso y hay que
-reportarla.
+La imagen se construyó y publicó con **podman 5.2.0** en una VM `applehv` de 2 CPUs / 3072 MiB / 10 GiB.
+Mac Mini Dev la aprovisionó con **podman 6.2.1** — una versión mayor de diferencia — y obtuvo el id
+esperado, así que bajar y verificar la identidad no depende de la versión de Podman. Es coherente con el
+diseño: el gate verifica la identidad de la imagen, no la herramienta que la trajo.
+
+Lo que una versión más nueva todavía no demostró es **correr** el gate. Si allá falla un recorrido con la
+identidad coincidiendo, la versión de Podman es un sospechoso razonable y hay que reportarla.
 
 Recién después de esto, seguir con los pasos de abajo.
 
@@ -224,10 +226,15 @@ automatizada.
 
 ## Qué está verificado y qué no
 
-Verificado en la máquina que construyó y publicó la imagen: con toda copia local borrada el gate BLOQUEA y
-nombra qué bajar; tras `podman pull` por digest el id es idéntico; y 25 de 25 recorridos de referencia pasan
-**contra la imagen bajada**, no contra la construida. El acceso anónimo al registry está confirmado.
+En la máquina que construyó y publicó la imagen: con toda copia local borrada el gate BLOQUEA y nombra qué
+bajar; tras `podman pull` por digest el id es idéntico; y 25 de 25 recorridos de referencia pasan **contra
+la imagen bajada**, no contra la construida. El acceso anónimo al registry está confirmado.
 
-No verificado: correr esto en una segunda máquina. Todo lo medido hasta ahora ocurrió en una sola Mac, con
-un solo Podman y una sola VM. Los puntos más probables de falla son la arquitectura (Intel), que no haya
-una máquina de Podman corriendo, y la versión de Podman.
+En una segunda máquina (Mac Mini Dev, arm64, macOS 27.3, podman 6.2.1, 2026-12-20): con Podman recién
+instalado y sin construir nada ahí, `podman pull` por digest devolvió el id esperado. **El aprovisionamiento
+en una segunda máquina está verificado.**
+
+No verificado: correr el gate en esa segunda máquina. No se ejecutó allá ningún `dac review` con comando
+`dac-e2e`, así que no existe un record de validación suyo. El aprovisionamiento prueba que el artefacto
+llega intacto; no prueba que Chromium headless corra con los recursos de esa VM, ni que el binario esté
+donde el backend lo busca.
